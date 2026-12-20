@@ -3655,14 +3655,21 @@
       data:
         message: "Rosie finished cleaning at {{ now().strftime('%-I:%M %p') }}."
 
+
 #
-# Echo yellow ring for any Rosie warning/error (dust bag full, tanks, stuck,
-# mop, ...). Must last 1 min: a 3s dirty_water_tank blip was seen at setup.
-# Text is the integration's own description attribute. Skips the re-report of
-# an existing error after an HA restart or integration reload.
+# ROSIE NOTIFICATIONS
+# Status -> Echo yellow ring (heard once, then gone). Tasks -> email to Yang and
+# Karen, subject "Rosie: action required", body = the Dreame integration's own
+# text. The integration's HA persistent notifications are off (notify option
+# empty, 12-20). Low battery is self-clearing: no notification.
 #
-- id: aut_rosie_problem_yellow_ring
-  alias: "aut rosie problem yellow ring"
+# Errors/warnings from sensor.rosie_error. Must last 1 min (a 3s
+# dirty_water_tank blip was seen at setup); an error re-reported after an HA
+# restart or integration reload is skipped. Any code not listed as status or
+# ignore is treated as a task.
+#
+- id: aut_rosie_problem_notify
+  alias: "aut rosie problem notify"
   initial_state: true
   mode: queued
   trigger:
@@ -3675,13 +3682,126 @@
         - "no_error"
         - "unavailable"
         - "unknown"
+        - "battery_low"
       for: "00:01:00"
   actions:
     - variables:
+        code: "{{ trigger.to_state.state }}"
         desc: "{{ state_attr('sensor.rosie_error', 'description') | default('', true) | trim }}"
         text: >-
-          {{ desc if desc and desc != trigger.to_state.state
-             else trigger.to_state.state | replace('_', ' ') | capitalize ~ '.' }}
-    - action: notify.alexa_yellow_ring
+          {{ desc if desc and desc != code
+             else code | replace('_', ' ') | capitalize ~ '.' }}
+    - choose:
+        - conditions: "{{ code in ['blocked', 'slippery_floor'] }}"
+          sequence:
+            - action: notify.alexa_yellow_ring
+              data:
+                message: "Rosie says: {{ text | replace('&', 'and') }}"
+      default:
+        - action: notify.send_message
+          target:
+            entity_id:
+              - notify.gmail_to_yang
+              - notify.gmail_to_karen
+          data:
+            title: "Rosie: action required"
+            message: "{{ text }}"
+
+#
+# Consumables at 5% (the integration's own warning threshold); text is the
+# integration's notification text for each part.
+#
+- id: aut_rosie_consumable_notify
+  alias: "aut rosie consumable notify"
+  initial_state: true
+  mode: queued
+  trigger:
+    - platform: numeric_state
+      entity_id:
+        - sensor.rosie_main_brush_left
+        - sensor.rosie_side_brush_left
+        - sensor.rosie_filter_left
+        - sensor.rosie_sensor_dirty_left
+        - sensor.rosie_wheel_dirty_left
+      below: 6
+  actions:
+    - variables:
+        worn: "{{ trigger.to_state.state | int(0) <= 0 }}"
+        text: >-
+          {% set low = {
+            'sensor.rosie_main_brush_left': 'Main brush needs to be replaced soon. The main brush is nearly worn out. Please replace it in time.',
+            'sensor.rosie_side_brush_left': 'Side brush needs to be replaced soon. The side brush is nearly worn out. Please replace it as soon as possible.',
+            'sensor.rosie_filter_left': 'Filter needs to be replaced soon. The filter is nearly worn out. Please replace it in time.'} %}
+          {% set out = {
+            'sensor.rosie_main_brush_left': 'Main brush must be replaced. The main brush is worn out. Please replace it in time and reset the counter.',
+            'sensor.rosie_side_brush_left': 'Side brush must be replaced. The side brush is worn out. Please replace it and reset the counter.',
+            'sensor.rosie_filter_left': 'Filter must be replaced. The filter is worn out. Please replace it in time and reset the counter.',
+            'sensor.rosie_sensor_dirty_left': 'Sensors must be cleaned. Please clean the sensors and reset the counter.',
+            'sensor.rosie_wheel_dirty_left': 'Omnidirectional wheel needs to be cleaned. Please clean omnidirectional wheel and reset the counter.'} %}
+          {{ out[trigger.entity_id] if worn or trigger.entity_id not in low else low[trigger.entity_id] }}
+    - action: notify.send_message
+      target:
+        entity_id:
+          - notify.gmail_to_yang
+          - notify.gmail_to_karen
       data:
-        message: "Rosie needs your help. {{ text | replace('&', 'and') }}"
+        title: "Rosie: action required"
+        message: "{{ text }}"
+
+#
+# Clean water low, detergent low, new map to save: not reported through
+# sensor.rosie_error. Text is the integration's own.
+#
+- id: aut_rosie_supplies_notify
+  alias: "aut rosie supplies notify"
+  initial_state: true
+  mode: queued
+  trigger:
+    - platform: state
+      entity_id: sensor.rosie_low_water_warning
+      not_from:
+        - "unavailable"
+        - "unknown"
+      not_to:
+        - "no_warning"
+        - "unavailable"
+        - "unknown"
+      for: "00:01:00"
+      id: water
+    - platform: state
+      entity_id: sensor.rosie_detergent_status
+      to: "low_detergent"
+      not_from:
+        - "unavailable"
+        - "unknown"
+      for: "00:01:00"
+      id: detergent
+    - platform: event
+      event_type: dreame_vacuum_warning
+      event_data:
+        warning: replace_temporary_map
+      id: map
+  actions:
+    - variables:
+        text: >-
+          {% if trigger.id == 'water' %}
+            {{ {'no_water_left': 'The water in the clean water tank is about to be used up. Check and fill the clean water tank promptly.',
+                'no_water_left_dismiss': 'The water in the clean water tank is about to be used up. Check and fill the clean water tank promptly.',
+                'no_water_left_after_clean': 'Mop pad has been cleaned. Detected that the water in the clean water tank is insufficient, please fill the clean water tank and empty the used water tank.',
+                'no_water_for_clean': 'Low water level in the clean water tank. Robot has switched to Vacuuming Mode.',
+                'low_water': 'About to run out of water. Please fill the clean water tank.',
+                'tank_not_installed': 'The clean water tank is not installed. Please check the clean water tank.'
+               }.get(trigger.to_state.state, 'Clean water tank: ' ~ trigger.to_state.state | replace('_', ' ')) }}
+          {% elif trigger.id == 'detergent' %}
+            The detergent is about to be used up, please replace it in time.
+          {% else %}
+            A new map has been generated. You need to save or discard map before using it.
+          {% endif %}
+    - action: notify.send_message
+      target:
+        entity_id:
+          - notify.gmail_to_yang
+          - notify.gmail_to_karen
+      data:
+        title: "Rosie: action required"
+        message: "{{ text | trim }}"
