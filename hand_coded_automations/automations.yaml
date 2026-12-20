@@ -3598,11 +3598,14 @@
       state: "on"
     - condition: template
       value_template: "{{ now().strftime('%A') == states('input_select.rosie_weekly_clean_day') }}"
-    - condition: state # nobody home
-      entity_id:
-        - person.yang
-        - person.karen
-      state: "not_home"
+    - condition: not # nobody home (a named zone like a store counts as away)
+      conditions:
+        - condition: state
+          entity_id: person.yang
+          state: "home"
+        - condition: state
+          entity_id: person.karen
+          state: "home"
     - condition: state
       entity_id: input_boolean.inp_bool_guest_mode
       state: "off"
@@ -3612,6 +3615,9 @@
     - condition: state
       entity_id: vacuum.rosie
       state: "docked"
+    - condition: state # docked mid-job to recharge also reads "docked": don't restart
+      entity_id: sensor.rosie_task_status
+      state: "completed"
   actions:
     - action: select.select_option
       target:
@@ -3625,3 +3631,57 @@
     - action: vacuum.start
       target:
         entity_id: vacuum.rosie
+
+#
+# Echo yellow ring when Rosie finishes a job (weekly or manual start).
+# Task status, not vacuum state: Rosie docks mid-job to recharge on long cleans.
+# The 2-min guard skips the brief cleaning->completed blip when a job starts.
+#
+- id: aut_rosie_finished_yellow_ring
+  alias: "aut rosie finished yellow ring"
+  initial_state: true
+  mode: single
+  trigger:
+    - platform: state
+      entity_id: sensor.rosie_task_status
+      from: "cleaning"
+      to: "completed"
+  conditions:
+    - condition: template
+      value_template: >-
+        {{ (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() > 120 }}
+  actions:
+    - action: notify.alexa_yellow_ring
+      data:
+        message: "Rosie finished cleaning at {{ now().strftime('%-I:%M %p') }}."
+
+#
+# Echo yellow ring for any Rosie warning/error (dust bag full, tanks, stuck,
+# mop, ...). Must last 1 min: a 3s dirty_water_tank blip was seen at setup.
+# Text is the integration's own description attribute. Skips the re-report of
+# an existing error after an HA restart or integration reload.
+#
+- id: aut_rosie_problem_yellow_ring
+  alias: "aut rosie problem yellow ring"
+  initial_state: true
+  mode: queued
+  trigger:
+    - platform: state
+      entity_id: sensor.rosie_error
+      not_from:
+        - "unavailable"
+        - "unknown"
+      not_to:
+        - "no_error"
+        - "unavailable"
+        - "unknown"
+      for: "00:01:00"
+  actions:
+    - variables:
+        desc: "{{ state_attr('sensor.rosie_error', 'description') | default('', true) | trim }}"
+        text: >-
+          {{ desc if desc and desc != trigger.to_state.state
+             else trigger.to_state.state | replace('_', ' ') | capitalize ~ '.' }}
+    - action: notify.alexa_yellow_ring
+      data:
+        message: "Rosie needs your help. {{ text | replace('&', 'and') }}"
