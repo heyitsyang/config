@@ -2486,7 +2486,7 @@
   max_exceeded: silent
   trigger:
     - platform: numeric_state
-      entity_id: sensor.espresense_masterbdrm_ds18b20_temperature
+      entity_id: sensor.master_bedroom_remote_ecobee_temperature
       above: input_number.inp_num_masterbdrmfan_on_temp
       for:
         minutes: 10
@@ -2508,7 +2508,7 @@
   max_exceeded: silent
   trigger:
     - platform: numeric_state
-      entity_id: sensor.espresense_masterbdrm_ds18b20_temperature
+      entity_id: sensor.master_bedroom_remote_ecobee_temperature
       below: input_number.inp_num_masterbdrmfan_off_temp
       for:
         minutes: 10
