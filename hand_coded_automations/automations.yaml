@@ -800,14 +800,36 @@
 # unavailable 75 min after the last 30-min heartbeat. HA restarts also flip it unavailable for
 # ~2s before the retained message reloads; the 5-min `for:` ignores that.
 # Added 12-09 after the device sat unpowered 11-17..12-09 (controller swap) with no alert.
+#
+# Why the "no OpenSprinkler station running" check: the monitor sends NO idle heartbeats while
+# water is flowing - it is busy measuring a session, and only publishes the report (plus a fresh
+# heartbeat) ~90s after flow stops. Any watering run longer than ~45 min therefore outlasts the
+# 75-min expire_after with a perfectly healthy device. 12-21 the 1:00-2:00 AM drought-restriction
+# program left an 89-min gap and sent a false "offline" push at 1:52 AM; the report arrived 2:02.
+#
+# Why it is in the trigger rather than a condition: a state trigger fires only once, at the moment
+# the heartbeat goes unavailable. A condition would block that single firing during watering, and if
+# the device really had died nothing would ever re-fire. As a template trigger it re-evaluates when
+# the stations turn off, so a monitor that is still silent 5 min after watering ends (well past the
+# 90s report delay) still alerts. is_state(..., 'on') treats an unavailable OpenSprinkler as not
+# running, so an OpenSprinkler outage cannot mask a dead monitor.
 - id: aut_irrig_monitor_offline_notify
   alias: "aut irrig monitor offline notify"
   initial_state: true
   mode: single
   trigger:
-    - platform: state
-      entity_id: sensor.irrig_last_idle_heartbeat
-      to: "unavailable"
+    - platform: template
+      value_template: >-
+        {{ is_state('sensor.irrig_last_idle_heartbeat', 'unavailable')
+           and not (['binary_sensor.garage_opensprinkler_s01_station_running',
+                     'binary_sensor.garage_opensprinkler_s02_station_running',
+                     'binary_sensor.garage_opensprinkler_s03_station_running',
+                     'binary_sensor.garage_opensprinkler_s04_station_running',
+                     'binary_sensor.garage_opensprinkler_s05_station_running',
+                     'binary_sensor.garage_opensprinkler_s06_station_running',
+                     'binary_sensor.garage_opensprinkler_s07_station_running',
+                     'binary_sensor.garage_opensprinkler_s08_station_running']
+                    | select('is_state', 'on') | list) }}
       for: "00:05:00"
   actions:
     - action: notify.mobile_app_ys_cell
@@ -815,7 +837,8 @@
         title: "Irrigation leak monitor offline"
         message: |
           No heartbeat from the irrigation leak monitor for over 75 minutes
-          (it checks in every 30). Irrigation leaks are not being watched.
+          (it checks in every 30, and no watering is running to explain the gap).
+          Irrigation leaks are not being watched.
           Check its 24VAC power from the sprinkler controller and WiFi
           (irrig-leak.shencentral.net).
 
