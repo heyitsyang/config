@@ -59,9 +59,6 @@ include:
   entities:
     - device_tracker.opnsense_ys_cell_shencentral_net
     - device_tracker.opnsense_kt_cell_shencentral_net
-    # TEMP 2026-12-17: UniFi trackers for same phones, compare vs OPNsense; user decides by 12-21
-    - device_tracker.yangmin_s_z_flip5
-    - device_tracker.karen_s_s25
     - valve.water_valve # main valve open/closed - shows SPT closures in history (valve domain not recorded)
 
 exclude:
